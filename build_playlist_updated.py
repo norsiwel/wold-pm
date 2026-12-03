@@ -97,7 +97,7 @@ if SHOWS_DIR.exists():
 
 # ----- Load Regular Music -----
 
-music_tracks = list(MUSIC_DIR.rglob("*.mp3"))
+music_tracks = [p for p in MUSIC_DIR.rglob("*.mp3") if p.stat().st_size > 0]
 bit_tracks   = list(BITS_DIR.rglob("*.mp3"))
 
 if not music_tracks:
@@ -242,9 +242,9 @@ for ep in SPECIAL_EPISODES:
               f"{insert_at} (~{target_time/3600:.1f}h mark)")
 
 # ----- Attach Real Durations to Every Entry -----
-# Needed for wall-clock-synced tune-in (see index.html) — a real broadcast
-# station has one continuous signal, so a listener tuning in should land
-# wherever the loop actually is right now, not always at track start.
+# Needed for random mid-rotation tune-in (see index.html). Selecting a random
+# second, rather than a random track, gives every second of the broadcast an
+# equal chance and allows listeners to land in the middle of any item.
 
 for item in playlist:
     p = local_path_from_url(item["file"])
