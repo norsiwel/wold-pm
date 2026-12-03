@@ -135,7 +135,7 @@
   <div class="contact"><a href="mailto:management@wold-pm.com">management@wold-pm.com</a></div>
   <div class="disclaimer">No frogs were harmed in the making of this broadcast. Or the beer.</div>
 </footer>
-<audio id="audioPlayer" preload="none"></audio>
+<audio id="audioPlayer" preload="metadata"></audio>
 <script src="tracks_local.js"></script>
 <script>
 let current   = 0;
@@ -145,28 +145,43 @@ const MAX_RETRIES = 4;
 const audio   = document.getElementById('audioPlayer');
 const onAir   = document.getElementById('onAirSign');
 const hint    = document.getElementById('clickHint');
+let requestedOffset = 0;
+let requestStartedAt = 0;
+let pendingMetadataHandler = null;
+
+function positionAtLoopOffset(loopOffsetSeconds) {
+  const durations = tracks.map(t => Number(t.duration) || 180);
+  const totalDuration = durations.reduce((sum, duration) => sum + duration, 0);
+
+  if (!tracks.length || totalDuration <= 0) {
+    return { index: 0, offset: 0 };
+  }
+
+  let elapsed = ((loopOffsetSeconds % totalDuration) + totalDuration) % totalDuration;
+  for (let index = 0; index < tracks.length; index++) {
+    if (elapsed < durations[index]) {
+      return { index, offset: elapsed };
+    }
+    elapsed -= durations[index];
+  }
+
+  return { index: tracks.length - 1, offset: 0 };
+}
 
 function tuneIn() {
   if (tuned) return;
   tuned = true;
   hint.classList.add('hidden');
 
-  // Wall-clock-synced position — simulates one continuous broadcast signal.
-  // Everyone tuning in at the same real moment lands at the same point in
-  // the loop (mid-track included), just like a real station, instead of
-  // always getting a fresh start of a randomly-picked track.
-  const totalDuration = tracks.reduce((sum, t) => sum + (t.duration || 180), 0);
-  let elapsed = (Date.now() / 1000) % totalDuration;
-
-  let idx = 0;
-  for (; idx < tracks.length; idx++) {
-    const d = tracks[idx].duration || 180;
-    if (elapsed < d) break;
-    elapsed -= d;
-  }
-  idx = Math.min(idx, tracks.length - 1);
-
-  playTrack(idx, elapsed);
+  // Pick a uniformly random second in the entire rotation. This weights
+  // long songs/programs by their real running time and can place a listener
+  // anywhere inside them, rather than always starting a random track at 0:00.
+  const totalDuration = tracks.reduce(
+    (sum, track) => sum + (Number(track.duration) || 180),
+    0
+  );
+  const position = positionAtLoopOffset(Math.random() * totalDuration);
+  playTrack(position.index, position.offset);
 }
 
 function playTrack(i, startOffset) {
@@ -181,16 +196,31 @@ function playTrack(i, startOffset) {
 
 function loadAndPlay(url, startOffset) {
   audio.pause();
-  audio.src = url;
-  audio.load();
-  audio.volume = 0.85;
-  if (startOffset) {
-    const seekOnceReady = () => {
-      audio.currentTime = startOffset;
-      audio.removeEventListener('loadedmetadata', seekOnceReady);
-    };
-    audio.addEventListener('loadedmetadata', seekOnceReady);
+  if (pendingMetadataHandler) {
+    audio.removeEventListener('loadedmetadata', pendingMetadataHandler);
   }
+
+  requestedOffset = Number.isFinite(startOffset) ? Math.max(0, startOffset) : 0;
+  requestStartedAt = Date.now();
+
+  // Register before assigning/loading src. A cached response can expose
+  // metadata immediately; registering afterwards occasionally misses the
+  // event and leaves playback at 0:00.
+  pendingMetadataHandler = () => {
+    const maximumOffset = Number.isFinite(audio.duration)
+      ? Math.max(0, audio.duration - 0.05)
+      : requestedOffset;
+    audio.currentTime = Math.min(requestedOffset, maximumOffset);
+    pendingMetadataHandler = null;
+  };
+  audio.addEventListener('loadedmetadata', pendingMetadataHandler, { once: true });
+
+  audio.src = url;
+  audio.volume = 0.85;
+  audio.load();
+
+  // Keep play() in the click event call stack for browsers that require a
+  // user gesture. The metadata handler above seeks as soon as that is safe.
   const p = audio.play();
   if (p !== undefined) {
     p.catch(err => {
@@ -213,7 +243,11 @@ audio.addEventListener('error', () => {
   if (retries <= MAX_RETRIES) {
     const delay = Math.min(1000 * retries, 4000);
     console.warn(`Track error, retry ${retries}/${MAX_RETRIES} in ${delay}ms:`, tracks[current].title);
-    setTimeout(() => loadAndPlay(tracks[current].file), delay);
+    const elapsedSinceRequest = Math.max(0, (Date.now() - requestStartedAt) / 1000);
+    const resumeOffset = Number.isFinite(audio.currentTime) && audio.currentTime > 0
+      ? audio.currentTime
+      : requestedOffset + elapsedSinceRequest;
+    setTimeout(() => loadAndPlay(tracks[current].file, resumeOffset), delay);
   } else {
     console.error(`Skipping after ${MAX_RETRIES} retries:`, tracks[current].title);
     setTimeout(nextTrack, 1000);
